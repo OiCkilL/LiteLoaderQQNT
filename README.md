@@ -47,23 +47,32 @@ LiteLoaderQQNT（简称 LiteLoader）是 QQNT 的插件加载器，可为 QQ 增
 
 ## 风险与前置条件
 
-1. **文件完整性**  
-   修改 `package.json` 的 `main` 会触发 QQ 的完整性校验。你仍需要自行准备可用的绕过方案（例如社区常见的校验补丁；Windows 上还有 `dbghelp` 等方案，见上游说明）。  
-   **本仓库不包含、也不分发任何校验绕过二进制。**
+1. **文件完整性与签名校验**  
+   修改 `package.json` 的 `main` 会使 `codesign --verify` 报告 `a sealed resource is missing or invalid`。  
+   在 macOS QQ `6.9.96` ~ `7.0.5` 实测中，Electron Fuses 未开启 `OnlyLoadAppFromAsar` / `EnableEmbeddedAsarIntegrityValidation`，**无需额外二进制绕过补丁**即可启动，真正容易触发拦截的是 macOS Gatekeeper / `com.apple.provenance` 的首次放行顺序（详见下文安装步骤）。  
+   如果未来腾讯新版或 Windows 端启用了更严格的拦截，仍需自行准备可用的绕过方案。**本仓库不包含、也不分发任何校验绕过二进制。**
 
 2. **账号与合规**  
    使用插件加载器可能违反 QQ 用户协议，存在封号 / 设备下线风险。
 
 3. **版本**  
-   在 macOS QQ `7.0.2`（53644，Electron 40 / Chrome 144）上验证过主路径、QQEX helper、设置页，以及 list-viewer / scriptio / transitio 的 `local://` 设置 HTML。此前 `6.9.96` 一带同样可用。大版本升级后请重新检查入口与脚本。
+   已在 macOS QQ `7.0.5`（`55173`，Electron 40 / Chrome 144）与 `7.0.2`（`53644`，Electron 40 / Chrome 144）官方完整包上实测通过主路径、QQEX helper、设置页，以及 list-viewer / scriptio / transitio 的 `local://` 设置 HTML。此前 `6.9.96` 一带同样可用。大版本升级后请重新检查入口与脚本。
 
 ## macOS 安装（推荐）
 
-### 1. 准备 QQ
+### 1. 准备 QQ（关键：先原版首次启动放行，再改包）
 
-使用**未改 main 的官方包**（或你信任的干净安装），确认能正常启动。
+请使用**官网完整 DMG 安装包**将 `QQ.app` 拖入最终位置（如 `/Applications/QQ.app`），确认此时未做任何修改：
 
-可选：清除隔离属性
+<!-- prettier-ignore -->
+> [!IMPORTANT]
+> **必须严格按以下顺序操作，切勿先改 `package.json` 再首次打开：**
+> 1. **先用原版启动一次**：拖入 `/Applications/QQ.app` 后，先直接打开未修改的原版 `QQ.app`（看到登录界面后完全退出：`pkill -x QQ`），让 macOS Gatekeeper / `syspolicyd` 完成首次评估放行。
+> 2. **为什么不能跳过这步**：macOS 15/26+ 会给下载文件打上受 SIP 保护的 `com.apple.provenance` 属性，普通 `xattr -cr` 无法清除它。若在原版尚未放行前就修改 `package.json`，系统会直接报错“**QQ 已损坏，无法打开**”或静默 `SIGKILL` 退出，且可能缓存该路径的失败记录（即使事后还原文件也可能继续被拦）。
+> 3. **避开热更新旧壳与并发副本**：请勿在从旧版本热更新上来的 `QQ.app`（实际代码在容器 `versions/` 目录）上直接测试，也不要在日用 QQ 未退出时启动共用同一容器的独立副本。
+> 4. **禁止重签 `QQ.app`**：切勿执行 `codesign --force --deep --sign -` 重签。QQ 开启了 App Sandbox 并绑定了腾讯 TeamID 与 Application Groups，重签会破坏沙盒容器与登录态权限。
+
+如需清理下载隔离属性（`com.apple.quarantine`），可在首次放行前或就地修改后执行：
 
 ```bash
 sudo xattr -cr /Applications/QQ.app
@@ -89,7 +98,9 @@ rsync -a --delete \
   ./ "$DEST/"
 ```
 
-### 3. 注入入口
+### 3. 就地注入入口
+
+确保上面第 1 步的原版 QQ 已正常启动并完全退出后，在最终路径就地注入（注入后**不要移动或拷贝 `QQ.app`**）：
 
 ```bash
 # 在本仓库根目录执行；第二个参数指向「沙盒内」本体路径
@@ -104,15 +115,34 @@ sudo ./scripts/install-macos.sh \
 - 写入 `Resources/app/app_launcher/ml_install.js`
 - 将 `package.json` 的 `main` 设为 `./app_launcher/ml_install.js`
 
-### 4. 配置完整性绕过
+### 4. 完整性与阻断说明
 
-按你现有的、可用的方案处理（与上游社区一致）。未绕过时，改 `package.json` 后可能无法正常启动。
+在 macOS `6.9.96` ~ `7.0.5` 上按上述顺序完成原版首次放行并就地注入后，实测无需额外二进制补丁即可正常启动；若后续腾讯更新版本开启了 Electron Fuses 校验或触发 `CheckNTIntegrity` 阻断，再按社区可用方案处理（切勿 ad-hoc 重签）。
 
-### 5. 验证
+### 5. 验证（含登录前自检）
 
-1. 完全退出 QQ 后重新打开。  
+1. 完全退出 QQ 后重新打开（`open /Applications/QQ.app` 或点击图标）。  
 2. 打开 **设置**，侧栏出现 **LiteLoaderQQNT**。  
-3. 终端启动时可看到加载相关日志；打开文档等能力时 **不应** 再弹出 `QQEXDOC...application.asar` 找不到模块。
+3. 打开文档等能力时 **不应** 再弹出 `QQEXDOC...application.asar` 找不到模块。
+
+**登录前自检（排查“只有进程无界面”或确认加载器是否已执行）：**
+
+- 终端直启并打开 Electron 日志（将 `TEMP` 指到沙盒内可写目录）：
+
+```bash
+TEMP="$HOME/Library/Containers/com.tencent.qq/Data/Documents/LiteLoaderQQNT" \
+ELECTRON_ENABLE_LOGGING=1 \
+/Applications/QQ.app/Contents/MacOS/QQ
+```
+
+- 另开终端检查渲染进程命令行参数：
+
+```bash
+ps aux | grep "QQ Helper (Renderer)"
+```
+
+  若参数中出现 `--standard-schemes=local` 与 `--fetch-schemes=...,local`，即证明 `src/main.js` 与 `LiteLoader` 核心已在主进程成功执行。
+- 检查容器目录 `~/Library/Containers/com.tencent.qq/Data/Documents/LiteLoaderQQNT/` 下是否生成 `ll_main.log`、`ll_hook.log`、`ll_shell.log`（`ll_main.log` 中的 `require stock entry ok` 表示已成功链回 QQ 主入口）。
 
 ## 路径与环境变量
 
